@@ -2139,6 +2139,7 @@ mod tests {
                 "nav:3",
                 "theme",
                 "backdrop",
+                "highlight_color",
                 "advanced",
                 "dock_margin",
                 "custom-color",

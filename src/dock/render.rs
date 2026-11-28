@@ -484,6 +484,7 @@ impl Renderer {
                     },
                 )?;
                 rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                crate::render::crisp_text(&rt, &self.shared.dw);
                 self.target = Some(Target {
                     brush: rt.CreateSolidColorBrush(&palette.text, None)?,
                     rt,
