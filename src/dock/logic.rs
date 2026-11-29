@@ -750,6 +750,8 @@ pub const CLOCK_W: f32 = 88.0;
 pub const LIST_PAD: (f32, f32) = (7.0, 3.0);
 pub const LIST_ROW: f32 = 22.0;
 pub const LIST_TEXT_MAX: f32 = 280.0;
+/// Room between a row's text and the edges of its hover highlight.
+pub const LIST_TEXT_PAD: f32 = 8.0;
 
 /// Whole rows that fit in a physical-pixel height, including both DIP paddings.
 pub fn window_list_rows(available: i32, scale: f32, padding: f32) -> usize {

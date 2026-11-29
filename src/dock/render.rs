@@ -189,6 +189,19 @@ fn create_formats(dw: &IDWriteFactory, text: PCWSTR, display: PCWSTR, icons: PCW
             w!("en-us"),
         )?;
         row.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+        row.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        // One line per window: a long title ends in an ellipsis instead of
+        // wrapping onto a second line the row has no room for.
+        row.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        let ellipsis = dw.CreateEllipsisTrimmingSign(&row)?;
+        row.SetTrimming(
+            &DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                delimiter: 0,
+                delimiterCount: 0,
+            },
+            &ellipsis,
+        )?;
         Ok(Formats {
             letter: format(display, DWRITE_FONT_WEIGHT_SEMI_BOLD, 15.0)?,
             time: format(text, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0)?,
@@ -357,11 +370,17 @@ impl Renderer {
                 }
                 unsafe { target.brush.SetColor(&palette.text) };
                 let wide: Vec<u16> = row.encode_utf16().collect();
+                let text = rect(
+                    line.left + logic::LIST_TEXT_PAD,
+                    line.top,
+                    line.right - logic::LIST_TEXT_PAD,
+                    line.bottom,
+                );
                 unsafe {
                     target.rt.DrawText(
                         &wide,
                         &formats.row,
-                        &line,
+                        &text,
                         &target.brush,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         DWRITE_MEASURING_MODE_NATURAL,
@@ -388,7 +407,7 @@ impl Renderer {
             }
         }
         Ok((
-            width.ceil().min(logic::LIST_TEXT_MAX) + 2.0 * logic::LIST_PAD.0,
+            width.ceil().min(logic::LIST_TEXT_MAX) + 2.0 * (logic::LIST_PAD.0 + logic::LIST_TEXT_PAD),
             rows.len() as f32 * logic::LIST_ROW + 2.0 * logic::LIST_PAD.1,
         ))
     }
