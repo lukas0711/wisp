@@ -262,6 +262,9 @@ pub fn run() -> Result<()> {
 
         // Config::load creates the config on first run.
         let first_run = !Config::path().exists();
+        if let Err(error) = Config::adopt_previews() {
+            eprintln!("Window previews default: {error}");
+        }
         let (config, config_error) = Config::load();
         let (events_tx, events_rx) = channel();
         let (files_tx, files_rx) = channel();
@@ -328,7 +331,10 @@ pub fn run() -> Result<()> {
         };
         LAUNCHER.with(|cell| *cell.borrow_mut() = Some(launcher));
         with_launcher(|l| {
-            l.start();
+            {
+                let _span = util::perf::Span::new("start");
+                l.start();
+            }
             if !crate::channel::NIGHTLY {
                 SetTimer(Some(l.hwnd), UPDATE_TIMER, 120_000, None);
                 l.read_update_notice();
@@ -681,10 +687,10 @@ impl Launcher {
     fn sync_shell(&mut self) {
         self.sync_taskbar();
         if self.dock.as_ref().is_some_and(|d| d.shared() != self.bottom()) {
-            self.dock = None;
+            self.drop_dock();
         }
         if !self.config.dock {
-            self.dock = None;
+            self.drop_dock();
             self.sync_reserve();
             return;
         }
@@ -709,6 +715,16 @@ impl Launcher {
             if self.visible { dock.hide() } else { dock.show() }
         }
         self.sync_reserve();
+    }
+
+    /// A dock on the launcher's window leaves its last frame there, so the
+    /// window is hidden too unless the launcher is open.
+    fn drop_dock(&mut self) {
+        if self.dock.take().is_some_and(|dock| dock.shared()) && !self.visible {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+        }
     }
 
     /// Keeps maximized windows above a dock that stays visible while the

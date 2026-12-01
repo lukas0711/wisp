@@ -752,21 +752,149 @@ pub const LIST_ROW: f32 = 22.0;
 pub const LIST_TEXT_MAX: f32 = 280.0;
 /// Room between a row's text and the edges of its hover highlight.
 pub const LIST_TEXT_PAD: f32 = 8.0;
+/// Text-list row highlight radius, in DIPs.
+pub const LIST_RADIUS: f32 = 5.0;
+/// Live window previews, in DIPs: previews sit side by side with titles above.
+pub const THUMB_MIN_W: f32 = 144.0;
+pub const THUMB_MAX_W: f32 = 260.0;
+pub const THUMB_INSET: f32 = 6.0;
+pub const THUMB_H: f32 = 112.5;
+pub const THUMB_TITLE_H: f32 = 28.0;
+pub const THUMB_TILE_H: f32 = THUMB_H + THUMB_TITLE_H + THUMB_INSET;
+/// The overflow tile is text only, so it need not be as wide as a preview.
+pub const THUMB_MORE_W: f32 = 76.0;
+pub const THUMB_PAD: f32 = 6.0;
+/// Title chrome and fallback icon metrics, in DIPs.
+pub const THUMB_TEXT_OFFSET: f32 = 28.0;
+pub const THUMB_ICON: f32 = 16.0;
+pub const THUMB_FALLBACK_ICON: f32 = 48.0;
+pub const THUMB_DEFAULT_W: f32 = 200.0;
+pub const THUMB_CLOSE_GLYPH: f32 = 3.0;
+pub const THUMB_CLOSE_INSET: f32 = 3.0;
+pub const THUMB_MORE_TEXT_INSET: f32 = 10.0;
+pub const THUMB_MUTED_ALPHA: f32 = 0.75;
+pub const THUMB_ACTIVE_ALPHA: f32 = 0.5;
+
+/// Snaps all edges to physical pixels, returning DIPs for Direct2D and hits.
+pub fn thumbnail_snap(edges: [f32; 4], scale: f32) -> [f32; 4] {
+    edges.map(|edge| (edge * scale).round() / scale)
+}
+
+/// Tile bounds, including the overflow tile when column equals widths.len().
+pub fn thumbnail_rect(widths: &[f32], column: usize, scale: f32) -> [f32; 4] {
+    let left = thumbnail_left(widths, column);
+    let width = widths.get(column).copied().unwrap_or(THUMB_MORE_W);
+    thumbnail_snap([left, THUMB_PAD, left + width, THUMB_PAD + THUMB_TILE_H], scale)
+}
+
+/// Image area shares the tile's snapped edges with rendering and DWM placement.
+pub fn thumbnail_preview_rect(widths: &[f32], column: usize, scale: f32) -> [f32; 4] {
+    let [left, top, right, bottom] = thumbnail_rect(widths, column, scale);
+    thumbnail_snap(
+        [
+            left + THUMB_INSET,
+            top + THUMB_TITLE_H,
+            right - THUMB_INSET,
+            bottom - THUMB_INSET,
+        ],
+        scale,
+    )
+}
+
+/// Close target occupies the title's trailing square.
+pub fn thumbnail_close_rect(widths: &[f32], column: usize, scale: f32) -> [f32; 4] {
+    let [_, top, right, _] = thumbnail_rect(widths, column, scale);
+    thumbnail_snap([right - THUMB_TITLE_H, top, right, top + THUMB_TITLE_H], scale)
+}
+
+/// Physical width of the variable-width tiles and optional overflow tile.
+pub fn thumbnail_width(widths: &[f32], more: bool, scale: f32) -> i32 {
+    let dip = widths.iter().sum::<f32>()
+        + if more { THUMB_MORE_W } else { 0.0 }
+        + (widths.len() + usize::from(more) + 1) as f32 * THUMB_PAD;
+    (dip * scale).ceil() as i32
+}
+
+/// Fits a source inside a preview without stretching; zero dimensions have no image.
+pub fn preview_fit(sw: usize, sh: usize, dw: usize, dh: usize) -> (usize, usize) {
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+        return (0, 0);
+    }
+    let ratio = (dw as f64 / sw as f64).min(dh as f64 / sh as f64);
+    (
+        ((sw as f64 * ratio).round() as usize).clamp(1, dw),
+        ((sh as f64 * ratio).round() as usize).clamp(1, dh),
+    )
+}
+
+/// Left edge of a tile in popup DIPs, shared by rendering and hit testing.
+pub fn thumbnail_left(widths: &[f32], column: usize) -> f32 {
+    THUMB_PAD + widths.iter().take(column).sum::<f32>() + column as f32 * THUMB_PAD
+}
+
+/// Aspect-derived tile width, bounded for narrow and wide sources.
+pub fn thumbnail_tile_width(w: usize, h: usize) -> f32 {
+    if w == 0 || h == 0 {
+        return THUMB_DEFAULT_W;
+    }
+    (THUMB_H * w as f32 / h as f32 + 2.0 * THUMB_INSET).clamp(THUMB_MIN_W, THUMB_MAX_W)
+}
+
+/// Hit testing excludes padding, gaps and the overflow tile.
+pub fn thumbnail_hit(x: f32, y: f32, widths: &[f32], scale: f32) -> Option<usize> {
+    (0..widths.len()).find(|&column| {
+        let [left, top, right, bottom] = thumbnail_rect(widths, column, scale);
+        (left..right).contains(&x) && (top..bottom).contains(&y)
+    })
+}
+
+/// Only actual window tiles have a close target; overflow is never actionable.
+pub fn thumbnail_close_hit(x: f32, y: f32, widths: &[f32], column: usize, scale: f32) -> bool {
+    if column >= widths.len() {
+        return false;
+    }
+    let [left, top, right, bottom] = thumbnail_close_rect(widths, column, scale);
+    (left..right).contains(&x) && (top..bottom).contains(&y)
+}
+
+/// Physical-pixel height of a preview popup: one tile plus both paddings.
+pub fn thumbnail_height(scale: f32) -> i32 {
+    ((THUMB_TILE_H + 2.0 * THUMB_PAD) * scale).ceil() as i32
+}
+
+/// How many preview tiles fit in a physical-pixel width, including paddings.
+pub fn thumbnail_columns(available: i32, scale: f32, widths: &[f32]) -> usize {
+    if thumbnail_width(widths, false, scale) <= available {
+        return widths.len();
+    }
+    (0..widths.len())
+        .rev()
+        .find(|&n| thumbnail_width(&widths[..n], true, scale) <= available)
+        .unwrap_or(0)
+}
 
 /// Whole rows that fit in a physical-pixel height, including both DIP paddings.
-pub fn window_list_rows(available: i32, scale: f32, padding: f32) -> usize {
+/// The popup rounds to whole physical pixels at fractional scales.
+fn list_rows(available: i32, scale: f32, padding: f32, row: f32) -> usize {
     let available = available.max(0) as f32;
-    let rows = ((available / scale - 2.0 * padding).max(0.0) / LIST_ROW).floor() as usize;
-    // Match the popup's rounding to whole physical pixels at fractional scales.
-    if rows > 0 && ((rows as f32 * LIST_ROW + 2.0 * padding) * scale).ceil() > available {
+    let rows = ((available / scale - 2.0 * padding).max(0.0) / row).floor() as usize;
+    if rows > 0 && ((rows as f32 * row + 2.0 * padding) * scale).ceil() > available {
         rows - 1
     } else {
         rows
     }
 }
 
+/// Whole rows of window titles that fit in a physical-pixel height.
+pub fn window_list_rows(available: i32, scale: f32, padding: f32) -> usize {
+    list_rows(available, scale, padding, LIST_ROW)
+}
+
 pub fn show_window_list(mode: WindowListMode, windows: usize) -> bool {
-    windows > 0 && (mode == WindowListMode::Always || mode == WindowListMode::Multiple && windows > 1)
+    windows > 0
+        && (mode == WindowListMode::Always
+            || mode == WindowListMode::Multiple && windows > 1
+            || mode == WindowListMode::Thumbnails)
 }
 /// Notification-area icons shown in the dock; the rest are behind the chevron.
 pub const MAX_INLINE: usize = 5;
@@ -1514,11 +1642,124 @@ mod tests {
     }
 
     #[test]
+    fn preview_fit_preserves_portrait_landscape_and_empty_sources() {
+        assert_eq!(preview_fit(1920, 1080, 200, 112), (199, 112));
+        assert_eq!(preview_fit(100, 200, 200, 112), (56, 112));
+        assert_eq!(preview_fit(100, 100, 200, 112), (112, 112));
+        assert_eq!(preview_fit(0, 100, 200, 112), (0, 0));
+        assert_eq!(preview_fit(100, 100, 0, 112), (0, 0));
+    }
+
+    #[test]
+    fn preview_geometry_and_close_hits() {
+        let widths = [144.0, 260.0];
+        assert_eq!(thumbnail_hit(6.0, 6.0, &widths, 1.0), Some(0));
+        assert_eq!(thumbnail_hit(150.0, 6.0, &widths, 1.0), None);
+        assert_eq!(thumbnail_hit(156.0, 6.0, &widths, 1.0), Some(1));
+        assert_eq!(thumbnail_hit(416.0, 6.0, &widths, 1.0), None);
+        assert_eq!(thumbnail_hit(6.0, 0.0, &widths, 1.0), None);
+        assert!(thumbnail_close_hit(149.0, 7.0, &widths, 0, 1.0));
+        assert!(!thumbnail_close_hit(149.0, 40.0, &widths, 0, 1.0));
+        assert_eq!(thumbnail_tile_width(0, 0), 200.0);
+        assert_eq!(thumbnail_tile_width(100, 900), THUMB_MIN_W);
+        assert_eq!(thumbnail_tile_width(900, 100), THUMB_MAX_W);
+        assert_eq!(thumbnail_tile_width(0, 100), THUMB_DEFAULT_W);
+        assert_eq!(thumbnail_tile_width(100, 0), THUMB_DEFAULT_W);
+        assert_eq!(thumbnail_tile_width(1600, 900), 212.0);
+    }
+
+    #[test]
+    fn preview_pixels_agree_with_tile_close_and_image_bounds() {
+        // Real aspect ratios produce fractional widths even before DPI scaling.
+        let widths = [thumbnail_tile_width(1366, 768), thumbnail_tile_width(1024, 768)];
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for column in 0..widths.len() {
+                let tile = thumbnail_rect(&widths, column, scale);
+                let image = thumbnail_preview_rect(&widths, column, scale);
+                let close = thumbnail_close_rect(&widths, column, scale);
+                for edges in [tile, image, close] {
+                    for edge in edges {
+                        assert!((edge * scale - (edge * scale).round()).abs() < 0.001);
+                    }
+                }
+                let [left, top, right, bottom] = tile.map(|edge| (edge * scale).round() as i32);
+                let [cl, ct, cr, cb] = close.map(|edge| (edge * scale).round() as i32);
+                // Compare every physical pixel across the title, including its boundaries.
+                for x in left - 1..=right {
+                    for y in [top - 1, top, cb - 1, cb, bottom - 1, bottom] {
+                        let x_dip = x as f32 / scale;
+                        let y_dip = y as f32 / scale;
+                        assert_eq!(
+                            thumbnail_hit(x_dip, y_dip, &widths, scale) == Some(column),
+                            (left..right).contains(&x) && (top..bottom).contains(&y)
+                        );
+                        assert_eq!(
+                            thumbnail_close_hit(x_dip, y_dip, &widths, column, scale),
+                            (cl..cr).contains(&x) && (ct..cb).contains(&y)
+                        );
+                    }
+                }
+                let [il, it, ir, ib] = image.map(|edge| (edge * scale).round() as i32);
+                assert!(il >= left && ir <= right && it >= top && ib <= bottom);
+                assert!(il < ir && it < ib);
+            }
+        }
+    }
+
+    #[test]
+    fn overflow_has_no_tile_or_close_action() {
+        let widths = [THUMB_MIN_W, THUMB_MAX_W];
+        for scale in [1.0, 1.25, 1.5] {
+            let available = thumbnail_width(&widths[..1], true, scale);
+            let count = thumbnail_columns(available, scale, &widths);
+            assert_eq!(count, 1);
+            let visible = &widths[..count];
+            let [left, top, right, bottom] = thumbnail_rect(visible, count, scale);
+            assert!((right * scale).round() as i32 <= available);
+            let (x, y) = ((left + right) / 2.0, (top + bottom) / 2.0);
+            assert_eq!(thumbnail_hit(x, y, visible, scale), None);
+            assert!(!thumbnail_close_hit(right - 1.0, top + 1.0, visible, count, scale));
+            assert_eq!(
+                thumbnail_columns(thumbnail_width(&widths[..1], true, scale) - 1, scale, &widths),
+                0
+            );
+        }
+        assert_eq!(thumbnail_columns(0, 1.0, &[]), 0);
+        assert!(!thumbnail_close_hit(0.0, 0.0, &[], 0, 1.0));
+    }
+
+    #[test]
+    fn window_order_survives_focus_close_and_new_instances() {
+        let initial = stable_order(vec![10, 20], vec![20, 10, 30], |a, b| a == b);
+        assert_eq!(initial, [10, 20, 30]);
+        let closed = stable_order(initial, vec![30, 10], |a, b| a == b);
+        assert_eq!(closed, [10, 30]);
+        assert_eq!(stable_order(closed, vec![20, 30, 10], |a, b| a == b), [10, 30, 20]);
+    }
+
+    #[test]
+    fn variable_previews_and_overflow_fit_at_each_dpi() {
+        let widths = [144.0, 212.0, 260.0];
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let full = thumbnail_width(&widths, false, scale);
+            assert_eq!(thumbnail_columns(full, scale, &widths), 3);
+            assert_eq!(thumbnail_columns(full - 1, scale, &widths), 2);
+            let overflow = thumbnail_width(&widths[..1], true, scale);
+            assert_eq!(thumbnail_columns(overflow, scale, &widths), 1);
+            assert!(overflow < thumbnail_width(&widths[..2], false, scale));
+            assert_eq!(thumbnail_columns(0, scale, &widths), 0);
+        }
+    }
+
+    #[test]
     fn window_list_modes_follow_the_selected_policy() {
         assert!(show_window_list(WindowListMode::Always, 1));
         assert!(show_window_list(WindowListMode::Always, 3));
         assert!(!show_window_list(WindowListMode::Multiple, 1));
         assert!(show_window_list(WindowListMode::Multiple, 2));
+        assert!(show_window_list(WindowListMode::Thumbnails, 1));
+        assert!(show_window_list(WindowListMode::Thumbnails, 2));
+        assert!(!show_window_list(WindowListMode::Thumbnails, 0));
         assert!(!show_window_list(WindowListMode::Off, 1));
         assert!(!show_window_list(WindowListMode::Off, 2));
         assert!(!show_window_list(WindowListMode::Always, 0));

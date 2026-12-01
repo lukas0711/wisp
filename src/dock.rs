@@ -20,6 +20,8 @@ pub mod space;
 
 #[path = "dock/status.rs"]
 mod status;
+#[path = "dock/thumbnails.rs"]
+mod thumbnails;
 #[path = "dock/tray.rs"]
 mod tray;
 
@@ -101,6 +103,8 @@ const TIP_MAX: f32 = 320.0;
 const WINDOWS_TIMER: usize = 107;
 const WINDOWS_HIDE_TIMER: usize = 108;
 const WINDOWS_HIDE_MS: u32 = 220;
+/// The last timer ID handled by the dock's wndproc.
+const LAST_TIMER: usize = thumbnails::TIMER;
 const REFRESH_TIMER: usize = 101;
 /// WM_REFRESH's wParam when only other apps' windows changed.
 const REFRESH_WINDOWS: usize = 1;
@@ -552,6 +556,8 @@ struct State {
     windows_slot: Option<usize>,
     windows_rows: Vec<String>,
     windows_targets: Vec<isize>,
+    /// Live previews and their fade, owned for the popup's lifetime.
+    thumbnails: thumbnails::Thumbnails,
     /// Each window's program and app ID, read once and checked again after
     /// [`WINDOW_ID_TTL`]: reading an app ID asks the shell.
     window_ids: HashMap<isize, WindowId>,
@@ -565,6 +571,8 @@ struct State {
     /// when no app, window or status changed.
     layout_unchanged_ok: bool,
     windows_hover: Option<usize>,
+    /// The preview close target beneath the pointer.
+    windows_close_hover: Option<usize>,
     /// The last click on a notification icon, to tell double clicks.
     tray_click: Option<(tray_host::Key, Instant)>,
     /// The demo's flyout and its hovered icon, applied as icons arrive.
@@ -670,6 +678,7 @@ pub(crate) fn retain_message(msg: u32) -> bool {
             | WM_DOCK_WAKE
             | WM_PAINT
             | WM_DISPLAYCHANGE
+            | WM_SHOWWINDOW
             | WM_DPICHANGED
             | WM_SETTINGCHANGE
             | WM_THEMECHANGED
@@ -879,12 +888,14 @@ impl Dock {
             windows_slot: None,
             windows_rows: Vec::new(),
             windows_targets: Vec::new(),
+            thumbnails: thumbnails::Thumbnails::new(),
             window_ids: HashMap::new(),
             app_matches: HashMap::new(),
             matched_pins: 0,
             relayout: false,
             layout_unchanged_ok: false,
             windows_hover: None,
+            windows_close_hover: None,
             tray_click: None,
             held_flyout: None,
         }));
@@ -1079,7 +1090,7 @@ impl Dock {
     }
 
     pub fn owns_message(msg: u32, wp: WPARAM) -> bool {
-        msg == WM_TIMER && (REFRESH_TIMER..=DODGE_TIMER).contains(&wp.0)
+        msg == WM_TIMER && (REFRESH_TIMER..=LAST_TIMER).contains(&wp.0)
             || matches!(
                 msg,
                 WM_DOCK_DODGE
@@ -1497,6 +1508,7 @@ impl State {
     }
 
     fn paint(&mut self, rt: Option<&windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget>) -> Result<()> {
+        let _span = crate::util::perf::Span::new("dock_paint");
         let hwnd = self.hwnd;
         let parts = self.parts();
         let layout = self.row_layout();
@@ -1649,9 +1661,31 @@ impl State {
             .windows_slot
             .and_then(|slot| self.item_at(slot))
             .map(|item| (item.app.id.clone(), item.app.name.clone(), item.windows.clone()));
-        self.items = logic::stable_order(std::mem::take(&mut self.items), items, |old, new| {
+        let previous_items = std::mem::take(&mut self.items);
+        let previous_windows: Vec<_> = if self.window_list_mode == WindowListMode::Thumbnails {
+            previous_items
+                .iter()
+                .map(|item| (item.app.id.clone(), item.windows.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.items = logic::stable_order(previous_items, items, |old, new| {
             old.app.id.eq_ignore_ascii_case(&new.app.id)
         });
+        // Preserve first-seen window order only for preview mode.
+        if self.window_list_mode == WindowListMode::Thumbnails {
+            for item in &mut self.items {
+                if let Some((_, old)) = previous_windows
+                    .iter()
+                    .find(|(id, _)| id.eq_ignore_ascii_case(&item.app.id))
+                {
+                    item.windows = logic::stable_order(old.clone(), std::mem::take(&mut item.windows), |old, new| {
+                        old.hwnd == new.hwnd
+                    });
+                }
+            }
+        }
         self.order_pins();
         if let Some(slot) = self.windows_slot
             && self.item_at(slot).is_none_or(|item| {
@@ -1659,10 +1693,11 @@ impl State {
                     || previous.as_ref().is_none_or(|(id, name, windows)| {
                         !id.eq_ignore_ascii_case(&item.app.id)
                             || *name != item.app.name
-                            || windows.len() != item.windows.len()
-                            || windows
-                                .iter()
-                                .any(|old| !item.windows.iter().any(|new| old.hwnd == new.hwnd))
+                            || (self.window_list_mode != WindowListMode::Thumbnails
+                                && (windows.len() != item.windows.len()
+                                    || windows
+                                        .iter()
+                                        .any(|old| !item.windows.iter().any(|new| old.hwnd == new.hwnd))))
                     })
             })
         {
@@ -2832,6 +2867,10 @@ impl State {
                     .is_some_and(|item| logic::show_window_list(self.window_list_mode, item.windows.len()))
         });
         if self.windows_slot == slot {
+            // Returning to the same icon during a fade out should keep it open.
+            if slot.is_some() {
+                self.cancel_thumb_hide();
+            }
             return;
         }
         let shown = self.windows_slot.is_some();
@@ -2850,8 +2889,54 @@ impl State {
         slot.checked_sub(1).and_then(|i| self.items.get(i + self.scroll))
     }
 
+    /// Drops every live preview when the popup closes or its windows change.
+    fn clear_thumbnails(&mut self) {
+        self.thumbnails.close();
+        unsafe {
+            let style = GetWindowLongPtrW(self.windows, GWL_EXSTYLE);
+            if style & WS_EX_LAYERED.0 as isize != 0 {
+                let _ = SetLayeredWindowAttributes(self.windows, COLORREF(0), 255, LWA_ALPHA);
+                SetWindowLongPtrW(self.windows, GWL_EXSTYLE, style & !(WS_EX_LAYERED.0 as isize));
+            }
+        }
+    }
+
+    /// Applies the current fade to the previews and the popup.
+    fn place_thumbnails(&mut self, amount: f32) {
+        self.thumbnails.place(self.windows, self.dpi, amount);
+    }
+
+    /// Advances the fade, closing the popup when a hide finishes.
+    fn step_thumb_anim(&mut self) {
+        if self.thumbnails.step(self.hwnd, self.windows, self.dpi) {
+            self.hide_windows();
+        }
+    }
+
+    /// Starts the fade in when the previews first appear.
+    fn show_thumb_anim(&mut self) {
+        self.thumbnails.begin_show(self.hwnd, self.windows, self.dpi);
+    }
+
+    /// Starts the fade out, closing at once when there is nothing to animate.
+    fn hide_thumb_anim(&mut self) {
+        if !self.thumbnails.begin_hide(self.hwnd) {
+            self.hide_windows();
+        }
+    }
+
+    /// Reverses a fade out if the pointer came back before it finished.
+    fn cancel_thumb_hide(&mut self) {
+        self.thumbnails.cancel_hide();
+    }
+
     /// Hides the window list and forgets its windows.
     fn hide_windows(&mut self) {
+        // Hide before restoring full alpha, so a completed fade cannot flash.
+        unsafe {
+            let _ = ShowWindow(self.windows, SW_HIDE);
+        }
+        self.clear_thumbnails();
         if !self.name_hook.is_invalid() {
             unsafe {
                 let _ = UnhookWinEvent(self.name_hook);
@@ -2860,12 +2945,13 @@ impl State {
         }
         self.windows_slot = None;
         self.windows_hover = None;
+        self.windows_close_hover = None;
         self.windows_rows.clear();
         self.windows_targets.clear();
         unsafe {
             let _ = KillTimer(Some(self.hwnd), WINDOWS_TIMER);
             let _ = KillTimer(Some(self.hwnd), WINDOWS_HIDE_TIMER);
-            let _ = ShowWindow(self.windows, SW_HIDE);
+            let _ = KillTimer(Some(self.hwnd), thumbnails::TIMER);
         }
     }
 
@@ -2895,14 +2981,15 @@ impl State {
             return;
         }
         let Some(slot) = self.windows_slot else { return };
+        let count = self.item_at(slot).map_or(0, |item| item.windows.len());
+        if !logic::show_window_list(self.window_list_mode, count) {
+            self.hide_windows();
+            return;
+        }
         let Some(item) = self.item_at(slot) else {
             self.hide_windows();
             return;
         };
-        if !logic::show_window_list(self.window_list_mode, item.windows.len()) {
-            self.hide_windows();
-            return;
-        }
         let rows: Vec<String> = item
             .windows
             .iter()
@@ -2917,6 +3004,7 @@ impl State {
             return;
         }
         self.windows_hover = None;
+        self.windows_close_hover = None;
         if self.name_hook.is_invalid() {
             self.name_hook = unsafe {
                 SetWinEventHook(
@@ -2931,6 +3019,7 @@ impl State {
             };
         }
         self.layout_windows(slot, rows, targets);
+        self.show_thumb_anim();
     }
 
     /// Updates titles by handle, preserving the displayed order and click targets
@@ -2940,25 +3029,40 @@ impl State {
             return;
         };
         let Some(item) = self.item_at(slot) else { return };
-        let mut rows = self.windows_rows.clone();
-        for (row, target) in rows.iter_mut().zip(&self.windows_targets) {
-            let Some(window) = item.windows.iter().find(|window| window.hwnd == *target) else {
-                self.hide_windows();
-                return;
-            };
-            *row = match window.title.trim() {
+        if self.window_list_mode != WindowListMode::Thumbnails {
+            let mut rows = self.windows_rows.clone();
+            for (row, target) in rows.iter_mut().zip(&self.windows_targets) {
+                let Some(window) = item.windows.iter().find(|window| window.hwnd == *target) else {
+                    self.hide_windows();
+                    return;
+                };
+                *row = match window.title.trim() {
+                    "" => item.app.name.clone(),
+                    title => title.to_string(),
+                };
+            }
+            if rows != self.windows_rows {
+                self.layout_windows(slot, rows, self.windows_targets.clone());
+            }
+            return;
+        }
+        let targets: Vec<_> = item.windows.iter().map(|window| window.hwnd).collect();
+        let rows: Vec<_> = item
+            .windows
+            .iter()
+            .map(|window| match window.title.trim() {
                 "" => item.app.name.clone(),
                 title => title.to_string(),
-            };
-        }
-        if rows != self.windows_rows {
-            self.layout_windows(slot, rows, self.windows_targets.clone());
-        }
+            })
+            .collect();
+        // Re-layout cached registrations as sources resize or become minimized.
+        self.layout_windows(slot, rows, targets);
     }
 
     /// Measures and places the list after its row text changes.
     fn layout_windows(&mut self, slot: usize, mut rows: Vec<String>, mut targets: Vec<isize>) {
         let scale = self.dpi as f32 / 96.0;
+        let thumbnails = self.window_list_mode == WindowListMode::Thumbnails;
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -2970,7 +3074,25 @@ impl State {
         let anchor = self.item_rect(slot);
         let gap = (6.0 * scale).round() as i32;
         let available = anchor.top - gap - (info.rcWork.top + gap);
-        let capacity = logic::window_list_rows(available, scale, logic::LIST_PAD.1);
+        let wide = info.rcWork.right - info.rcWork.left - 2 * gap;
+        if thumbnails {
+            unsafe {
+                let style = GetWindowLongPtrW(self.windows, GWL_EXSTYLE);
+                SetWindowLongPtrW(self.windows, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
+            }
+            self.thumbnails.sync(self.windows, &targets, self.dpi);
+        } else {
+            self.clear_thumbnails();
+        }
+        let capacity = if thumbnails {
+            if logic::thumbnail_height(scale) <= available {
+                logic::thumbnail_columns(wide, scale, &self.thumbnails.widths)
+            } else {
+                0
+            }
+        } else {
+            logic::window_list_rows(available, scale, logic::LIST_PAD.1)
+        };
         if capacity == 0 {
             self.hide_windows();
             return;
@@ -2978,22 +3100,32 @@ impl State {
         if rows.len() > capacity {
             // Keep the first (most recently used) windows. The final row only
             // reports the remainder and has no target or hover highlight.
-            let visible = capacity - 1;
+            let visible = if thumbnails { capacity } else { capacity - 1 };
             let total = self.item_at(slot).map_or(targets.len(), |item| item.windows.len());
             rows.truncate(visible);
             targets.truncate(visible);
             rows.push(format!("+{} more", total - visible));
         }
-        let Ok((width, height)) = self.windows_renderer.measure_windows(&rows) else {
-            self.hide_windows();
-            return;
+        let (width, height) = if thumbnails {
+            let more = rows.len() > targets.len();
+            let tiles = rows.len() - usize::from(more);
+            (
+                logic::thumbnail_width(&self.thumbnails.widths[..tiles], more, scale),
+                logic::thumbnail_height(scale),
+            )
+        } else {
+            let Ok((width, height)) = self.windows_renderer.measure_windows(&rows) else {
+                self.hide_windows();
+                return;
+            };
+            ((width * scale).ceil() as i32, (height * scale).ceil() as i32)
         };
-        let (width, height) = ((width * scale).ceil() as i32, (height * scale).ceil() as i32);
         let x = ((anchor.left + anchor.right - width) / 2)
             .min(info.rcWork.right - gap - width)
             .max(info.rcWork.left + gap);
         self.hide_tip();
         self.windows_hover = self.windows_hover.filter(|&row| row < targets.len());
+        self.windows_close_hover = None;
         self.windows_rows = rows;
         self.windows_targets = targets;
         unsafe {
@@ -3008,16 +3140,56 @@ impl State {
             );
             let _ = InvalidateRect(Some(self.windows), None, false);
         }
+        if thumbnails {
+            // A resize can move tiles beneath a stationary pointer.
+            if self.windows_hover.is_some() {
+                let mut point = POINT::default();
+                if unsafe { GetCursorPos(&mut point) }.is_ok()
+                    && unsafe { ScreenToClient(self.windows, &mut point) }.as_bool()
+                {
+                    let lp = LPARAM(((point.y as u16 as u32) << 16 | point.x as u16 as u32) as isize);
+                    self.windows_hover = self.windows_hit(lp);
+                    self.windows_close_hover = self.windows_close_hit(lp);
+                }
+            }
+            self.thumbnails.visible = self.windows_targets.len();
+            self.place_thumbnails(self.thumbnails.amount());
+        }
     }
 
-    /// The row of the window list under a popup pointer position.
+    /// The window row or preview tile under a popup pointer position.
     fn windows_hit(&self, lp: LPARAM) -> Option<usize> {
         let scale = self.dpi as f32 / 96.0;
+        if self.window_list_mode == WindowListMode::Thumbnails {
+            return logic::thumbnail_hit(
+                (lp.0 as i16) as f32 / scale,
+                ((lp.0 >> 16) as i16) as f32 / scale,
+                &self.thumbnails.widths[..self.windows_targets.len()],
+                scale,
+            );
+        }
         let y = ((lp.0 >> 16) as i16) as f32 / scale;
         let row = (y - logic::LIST_PAD.1) / logic::LIST_ROW;
         (row >= 0.0)
             .then_some(row as usize)
             .filter(|&row| row < self.windows_targets.len())
+    }
+
+    /// The close button beneath the pointer, excluding text and overflow rows.
+    fn windows_close_hit(&self, lp: LPARAM) -> Option<usize> {
+        if self.window_list_mode != WindowListMode::Thumbnails {
+            return None;
+        }
+        let scale = self.dpi as f32 / 96.0;
+        self.windows_hit(lp).filter(|&row| {
+            logic::thumbnail_close_hit(
+                (lp.0 as i16) as f32 / scale,
+                ((lp.0 >> 16) as i16) as f32 / scale,
+                &self.thumbnails.widths,
+                row,
+                scale,
+            )
+        })
     }
 
     fn hide_tip(&mut self) {
@@ -4011,8 +4183,12 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                             && (rect.top..rect.bottom).contains(&cursor.y)
                     };
                     if !over(s.hwnd) && !over(s.windows) {
-                        s.hide_windows();
+                        s.hide_thumb_anim();
                     }
+                    return LRESULT(0);
+                }
+                WM_TIMER if wp.0 == thumbnails::TIMER => {
+                    s.step_thumb_anim();
                     return LRESULT(0);
                 }
                 WM_RADIOS => {
@@ -4050,6 +4226,7 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                         s.resolve_screen();
                     }
                     s.finish_press(false);
+                    s.hide_windows();
                     let _ = PostMessageW(Some(hwnd), WM_REFRESH, WPARAM(0), LPARAM(0));
                     return LRESULT(0);
                 }
@@ -4290,8 +4467,11 @@ unsafe fn popup_wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                     };
                     s.away = 0;
                     let _ = KillTimer(Some(s.hwnd), WINDOWS_HIDE_TIMER);
+                    s.cancel_thumb_hide();
                     let hover = s.windows_hit(lp);
-                    if s.windows_hover != hover {
+                    let close_hover = s.windows_close_hit(lp);
+                    if s.windows_hover != hover || s.windows_close_hover != close_hover {
+                        s.windows_close_hover = close_hover;
                         s.windows_hover = hover;
                         let _ = InvalidateRect(Some(hwnd), None, false);
                     }
@@ -4307,6 +4487,9 @@ unsafe fn popup_wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                     let Ok(mut s) = cell.try_borrow_mut() else {
                         return DefWindowProcW(hwnd, msg, wp, lp);
                     };
+                    s.windows_hover = None;
+                    s.windows_close_hover = None;
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                     s.leave_windows();
                     return LRESULT(0);
                 }
@@ -4317,8 +4500,11 @@ unsafe fn popup_wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                     if let Some(row) = s.windows_hit(lp)
                         && let Some(&target) = s.windows_targets.get(row)
                     {
-                        s.hide_windows();
-                        let result = if msg == WM_MBUTTONUP {
+                        let close = msg == WM_MBUTTONUP || s.windows_close_hit(lp) == Some(row);
+                        if !close || s.window_list_mode != WindowListMode::Thumbnails {
+                            s.hide_windows();
+                        }
+                        let result = if close {
                             open_windows::close(target)
                         } else {
                             open_windows::focus(target)
@@ -4329,22 +4515,70 @@ unsafe fn popup_wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                     }
                     return LRESULT(0);
                 }
+                WM_SHOWWINDOW if wp.0 == 0 && !IsWindowVisible(hwnd).as_bool() => {
+                    if let Ok(mut s) = cell.try_borrow_mut() {
+                        s.hide_windows();
+                    }
+                    return LRESULT(0);
+                }
+                WM_DPICHANGED | WM_DISPLAYCHANGE => {
+                    if let Ok(mut s) = cell.try_borrow_mut() {
+                        s.hide_windows();
+                    }
+                    return LRESULT(0);
+                }
                 WM_PAINT => {
                     let Ok(mut s) = cell.try_borrow_mut() else {
                         return DefWindowProcW(hwnd, msg, wp, lp);
                     };
                     let mut paint = PAINTSTRUCT::default();
                     let _ = BeginPaint(hwnd, &mut paint);
+                    let icon = s
+                        .windows_slot
+                        .and_then(|slot| s.item_at(slot))
+                        .and_then(|item| {
+                            s.icons.get(&item.app.id).or_else(|| {
+                                item.app
+                                    .path
+                                    .as_ref()
+                                    .and_then(|path| s.icons.get(&format!("exe:{}", path.to_lowercase())))
+                            })
+                        })
+                        .cloned();
+                    if s.window_list_mode == WindowListMode::Thumbnails {
+                        let changed = s.thumbnails.refresh_sizes();
+                        if changed {
+                            s.refresh_window_titles();
+                        }
+                    }
                     let State {
                         windows_renderer,
                         palette,
                         dpi,
                         windows_rows,
                         windows_hover,
+                        windows_close_hover,
+                        windows_targets,
+                        window_list_mode,
+                        thumbnails,
                         ..
                     } = &mut *s;
-                    if let Err(error) = windows_renderer.draw_windows(hwnd, *dpi, palette, windows_rows, *windows_hover)
-                    {
+                    let style = if *window_list_mode == WindowListMode::Thumbnails {
+                        render::WindowRows::Previews(thumbnails)
+                    } else {
+                        render::WindowRows::Titles
+                    };
+                    if let Err(error) = windows_renderer.draw_windows(
+                        hwnd,
+                        *dpi,
+                        palette,
+                        windows_rows,
+                        *windows_hover,
+                        *windows_close_hover,
+                        style,
+                        windows_targets,
+                        icon.as_ref(),
+                    ) {
                         eprintln!("Dock window list: {error}");
                     }
                     let _ = EndPaint(hwnd, &paint);
@@ -4653,6 +4887,7 @@ fn descends(
 
 impl Drop for State {
     fn drop(&mut self) {
+        self.hide_windows();
         self.end_flyout_menu();
         if !self.name_hook.is_invalid() {
             unsafe {

@@ -2,6 +2,20 @@
 
 User-facing changes in each release. Each release on GitHub lists these notes and its pull requests.
 
+## 0.9.1 - 2026-11-30
+
+### New
+
+- Hovering an app in the dock shows a live preview of each of its windows, with its title and a close button. Previews are the new default **Window list**, also for configs still on the old default. To go back, choose **Titles, for multiple windows** in Settings. (#143, #150)
+
+### Fixes
+
+- Turning off **Launcher at the bottom** or **Show the dock** no longer leaves a still picture of the old dock at the bottom of the screen, which stayed there even while autohide hid the new dock. (#141)
+
+### Thanks
+
+@JulienMaille built the base for window previews in #136.
+
 ## 0.9.0 - 2026-11-25
 
 ### New
