@@ -738,9 +738,9 @@ impl Renderer {
             let mut rc = RECT::default();
             GetClientRect(hwnd, &mut rc)?;
             let props = D2D1_RENDER_TARGET_PROPERTIES {
-                // At this window size, software rendering takes about 1 ms per frame.
-                // Avoiding the GPU driver saves about 30 MB of private memory.
-                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                // Let Direct2D use hardware when available. Forcing software
+                // leaves the old frame at the new top edge during search resizes.
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
                 pixelFormat: D2D1_PIXEL_FORMAT {
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
                     alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
