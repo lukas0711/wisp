@@ -21,6 +21,8 @@ mod focus;
 mod fullscreen;
 #[path = "dock/jump_lists.rs"]
 mod jump_lists;
+#[path = "dock/keys.rs"]
+mod keys;
 #[path = "dock/logic.rs"]
 pub(crate) mod logic;
 #[path = "dock/menu.rs"]
@@ -71,7 +73,7 @@ pub fn margin(config: &crate::config::Config) -> f32 {
 use crate::deferred::{Deferred, Queue};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -104,6 +106,8 @@ use crate::messages::WM_APP_FRAME;
 use crate::messages::WM_ARTWORK;
 use crate::messages::WM_CLOSE_FLYOUT;
 pub(crate) use crate::messages::WM_DOCK_DRAIN;
+/// Asks the owner to list apps again, for an app installed since the last scan.
+pub use crate::messages::WM_DOCK_RESCAN;
 /// Asks the owner to show the Windows taskbar for a moment, for icons the
 /// dock lacks.
 pub use crate::messages::WM_DOCK_SHOW_TASKBAR;
@@ -694,6 +698,8 @@ struct State {
     window_ids: HashMap<isize, WindowId>,
     /// Apps matched to a program and app ID. Cleared when apps or pins change.
     app_matches: HashMap<(String, Option<String>), Option<AppEntry>>,
+    /// App IDs the dock asked a rescan for, so each asks once.
+    unlisted_ids: HashSet<String>,
     /// The pins `app_matches` was built for.
     matched_pins: u64,
     /// A scheduled refresh must lay the dock out again, not only rescan windows.
@@ -1079,6 +1085,7 @@ impl Dock {
             scroll_to_attention: false,
             window_ids: HashMap::new(),
             app_matches: HashMap::new(),
+            unlisted_ids: HashSet::new(),
             matched_pins: 0,
             relayout: false,
             layout_unchanged_ok: false,
@@ -2216,11 +2223,23 @@ impl State {
                         aumid
                     }
                 };
-                let (pinned, apps) = (&self.pinned, &self.apps);
+                let (pinned, apps, owner) = (&self.pinned, &self.apps, self.owner);
+                let unlisted_ids = &mut self.unlisted_ids;
                 let matched = self
                     .app_matches
                     .entry((window.exe.clone(), aumid.clone()))
                     .or_insert_with(|| {
+                        // A new web app's window can open before the app list
+                        // names its app: ask for the list again, once per ID.
+                        if let Some(id) = aumid.as_deref()
+                            && !apps.is_empty()
+                            && !apps.iter().any(|app| app.id.eq_ignore_ascii_case(id))
+                            && unlisted_ids.insert(id.to_ascii_lowercase())
+                        {
+                            unsafe {
+                                let _ = PostMessageW(Some(owner), WM_DOCK_RESCAN, WPARAM(0), LPARAM(0));
+                            }
+                        }
                         logic::match_app(pinned, &window.exe, aumid.as_deref())
                             .or_else(|| logic::match_app(apps, &window.exe, aumid.as_deref()))
                             .cloned()
@@ -2944,7 +2963,7 @@ impl State {
                             .unwrap_or_else(|| format!("shell:AppsFolder\\{}", item.app.id)),
                     )
                 };
-                if let Some(pixels) = self.artwork.request(self.hwnd, &item.app.id, source, size) {
+                if let Some(pixels) = self.artwork.request(self.hwnd, source, size) {
                     if item.is_uac {
                         self.shield = Some(pixels);
                     } else {
@@ -4446,7 +4465,12 @@ unsafe fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     s.close_flyout();
                     s.hide_windows();
                     let mut outside = None;
-                    if let Some(index) = s.hit(lp) {
+                    let hit = s.hit(lp);
+                    if hit == Some(0) {
+                        // The search button stands where Start would, so it
+                        // opens Start's right-click menu.
+                        keys::quick_link_menu();
+                    } else if let Some(index) = hit {
                         outside = s.menu_plan(index).map(|menu| Outside::AppMenu(Box::new(menu)));
                     } else {
                         match s.hit_part(lp) {

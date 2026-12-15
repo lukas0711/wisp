@@ -68,6 +68,7 @@ Apps you opened recently rank higher. With the box empty, the launcher shows the
 | `cmd` · `taskmgr` · `regedit` | Find Windows tools by program name, in any Windows language |
 | `?invoice` | Find files only |
 | `^vis` · `term$` · `'note` · `!edge` | Match the start · the end · exactly · exclude |
+| `!yt cats` · `cats !w` | Search a site with a bang, anywhere in the query. `!yt` alone opens the site. |
 | `w code` | Switch to an open window |
 | `sqrt(2) * 10` | Calculate. <kbd>Enter</kbd> copies the result. |
 | `> ipconfig` | Run a command in Command Prompt |
@@ -125,6 +126,7 @@ The dock appears when the pointer touches its screen edge, and hides when you mo
 | Middle-click an app | Open a new window of it |
 | Hover an app | See previews of its windows. Click one to switch to it, middle-click to close it. |
 | Right-click an app | Pin or unpin it, minimize or close its windows, or open its Jump List |
+| Right-click the search button | Open the menu that <kbd>Win</kbd>+<kbd>X</kbd> or a right-click on Start opens |
 | <kbd>Win</kbd>+<kbd>1</kbd> to <kbd>Win</kbd>+<kbd>0</kbd> | Open or switch to the first ten apps. Add <kbd>Shift</kbd> for a new window. |
 | Drag an app sideways | Rearrange it; drop among pins to pin it, or among running apps to unpin it |
 | Drag the search button, a gap beside the apps, **⌄**, a status icon or the clock | Move that whole section |
@@ -164,6 +166,7 @@ Type `settings` in the launcher, or edit `%APPDATA%\wisp\config.toml`. Wisp's tr
 | `show_recent` | `true` | Shows recent apps when the box is empty |
 | `clear_search` | `false` | Starts with an empty box after you open a result |
 | `search_url` | Google | Web search URL. `{query}` is replaced by your search. |
+| `[[bangs]]` | none | Your own bangs, in the format of [Kagi's list](https://github.com/kagisearch/bangs): `t` is the trigger, `ts` more triggers, `s` the site's name and `u` the URL with `{{{s}}}` for your search. They take priority over the 10,875 built-in bangs from Kagi's open list. Its site searches, such as `!4chan`, use `search_url`. |
 | `file_search` | `true` | Searches file names |
 | `file_search_everything` | `true` | Uses [Everything](https://www.voidtools.com/) when it's running, on every drive. Otherwise the Windows Search index. |
 | `file_search_exclude` | `["node_modules", …]` | Folder names file search skips. Names that start with a dot are always skipped. |

@@ -2829,10 +2829,10 @@ mod tests {
             let bt = row.section_left(Section::Icon(StatusItem::Bluetooth), scale).unwrap();
             let wifi = row.section_left(Section::Icon(StatusItem::Wifi), scale).unwrap();
             assert_eq!(row.hovered_icon_span(Some(Part::Status), scale), None);
-            assert!(
-                row.hovered_icon_span(Some(Part::Icon(StatusItem::Wifi)), scale)
-                    .is_some()
-            );
+            let span = Some((wifi.min(bt), wifi.max(bt) + 28.0 * scale));
+            for item in [StatusItem::Wifi, StatusItem::Bluetooth] {
+                assert_eq!(row.hovered_icon_span(Some(Part::Icon(item)), scale), span);
+            }
             let cross = 28.0 * scale;
             for offset in [0.5, 1.0, 1.5] {
                 let x = wifi.max(bt) - offset * scale;
