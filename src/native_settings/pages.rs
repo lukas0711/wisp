@@ -465,6 +465,13 @@ impl Settings {
         }
         add("group:spacing", "size", "", Kind::Heading, true);
         add(
+            "dock_classic_spacing",
+            "Wide dock spacing",
+            "Add more space between icons on the bottom dock.",
+            Kind::Toggle(c.dock_classic_spacing),
+            c.dock && !crate::dock::logic::Edge::parse(&c.dock_edge).vertical(),
+        );
+        add(
             "dock_icon_size",
             "App icon size",
             "",

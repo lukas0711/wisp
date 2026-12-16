@@ -1410,6 +1410,9 @@ mod tests {
         assert!(s.config.now_card_backgrounds);
         activate(&mut s, "now_card_backgrounds", 1);
         assert!(!s.store.load().unwrap().now_card_backgrounds);
+        assert!(!s.config.dock_classic_spacing);
+        activate(&mut s, "dock_classic_spacing", 1);
+        assert!(s.store.load().unwrap().dock_classic_spacing);
         activate(&mut s, "dock_margin", 99);
         activate(&mut s, "custom-color", 1);
         activate(&mut s, "picker", 1);
@@ -1515,6 +1518,7 @@ mod tests {
                 "red",
                 "green",
                 "blue",
+                "dock_classic_spacing",
                 "dock_icon_size",
                 "dock_margin",
             ]
@@ -1850,7 +1854,13 @@ mod tests {
         assert!(s.controls.iter().find(|c| c.id == "hide_taskbar").unwrap().enabled);
         s.page = APPEARANCE;
         s.rebuild();
-        for id in ["dock_icon_size", "dock_margin", "preset", "picker"] {
+        for id in [
+            "dock_classic_spacing",
+            "dock_icon_size",
+            "dock_margin",
+            "preset",
+            "picker",
+        ] {
             assert!(!s.controls.iter().find(|c| c.id == id).unwrap().enabled);
         }
     }

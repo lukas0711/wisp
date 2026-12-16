@@ -357,7 +357,7 @@ mod tests {
             apps: logic::AppLayout {
                 count: 2,
                 pinned: 1,
-                edge,
+                spacing: logic::Spacing::new(edge, false),
             },
             order: logic::DEFAULT_ORDER,
             tray: None,

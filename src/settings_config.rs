@@ -195,6 +195,7 @@ fn validate_edit(key: &str, value: &Value) -> Result<(), String> {
         | "dock_margin"
         | "transparency"
         | "now_card_backgrounds"
+        | "dock_classic_spacing"
         | "dock_icon_size"
         | "dock_screen"
         | "dock_edge"
