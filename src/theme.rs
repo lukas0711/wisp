@@ -210,6 +210,13 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// Keep adjacent controls distinct without competing with the focused row.
+    pub fn subtle_card(&self) -> D2D1_COLOR_F {
+        let mut color = self.row_selected;
+        color.a *= 0.3;
+        color
+    }
+
     pub fn settings(dark: bool, highlight: Option<u32>) -> Self {
         let mut p = Self::new(dark, false);
         p.background = rgba(if dark { 0x151514 } else { 0xEFEEEA }, 1.);

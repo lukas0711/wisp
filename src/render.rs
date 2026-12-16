@@ -291,6 +291,8 @@ pub struct Cover {
 }
 
 pub struct SurfaceFrame<'a> {
+    pub now_card_backgrounds: bool,
+    pub now_submenu: bool,
     pub widgets: &'a [Widget],
     pub slider_positions: [Option<f32>; 2],
     /// From `nav::layout`, relative to the surface's top-left corner.
@@ -1424,7 +1426,14 @@ unsafe fn draw_surface(
             let tile = d2d(r, ox, dy);
             let (left, top, right) = (tile.left, tile.top, tile.right);
             if focused || !widget.quiet {
-                brush.SetColor(if focused { &p.row_selected } else { &p.tile });
+                let fill = if focused {
+                    p.row_selected
+                } else if s.now_submenu && !s.now_card_backgrounds {
+                    p.subtle_card()
+                } else {
+                    p.tile
+                };
+                brush.SetColor(&fill);
                 rt.FillRoundedRectangle(&rounded(tile, 8.0), brush);
             }
             if focused {

@@ -1407,6 +1407,9 @@ mod tests {
         s.rebuild();
         activate(&mut s, "theme", 1);
         activate(&mut s, "backdrop", 1);
+        assert!(s.config.now_card_backgrounds);
+        activate(&mut s, "now_card_backgrounds", 1);
+        assert!(!s.store.load().unwrap().now_card_backgrounds);
         activate(&mut s, "dock_margin", 99);
         activate(&mut s, "custom-color", 1);
         activate(&mut s, "picker", 1);
@@ -1504,6 +1507,7 @@ mod tests {
                 "backdrop",
                 "transparency",
                 "highlight_color",
+                "now_card_backgrounds",
                 "custom-color",
                 "preset",
                 "picker",

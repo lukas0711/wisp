@@ -403,6 +403,13 @@ impl Settings {
             Kind::Select { choices, selected },
             true,
         );
+        add(
+            "now_card_backgrounds",
+            "Now card backgrounds",
+            "Turn off for a faint tint and Search-style icons in Now and its submenus.",
+            Kind::Toggle(c.now_card_backgrounds),
+            true,
+        );
         let tint_on = !c.dock_color.is_empty();
         add(
             "custom-color",
