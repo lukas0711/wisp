@@ -9,6 +9,8 @@
 </p>
 
 <p align="center">
+  <a href="https://sumirseth.github.io/wisp/"><img src="https://img.shields.io/badge/website-sumirseth.github.io%2Fwisp-0891b2?style=flat-square" alt="Website"></a>
+  <a href="https://sumirseth.github.io/wisp/plugins.html"><img src="https://img.shields.io/badge/plugins-browse-0891b2?style=flat-square" alt="Plugins"></a>
   <a href="https://github.com/SumirSeth/wisp/releases/latest"><img src="https://img.shields.io/github/v/release/SumirSeth/wisp?style=flat-square&color=0891b2" alt="Latest release"></a>
   <a href="https://github.com/SumirSeth/wisp/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/SumirSeth/wisp/ci.yml?branch=main&style=flat-square" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/SumirSeth/wisp?style=flat-square" alt="MIT license"></a>
@@ -56,7 +58,7 @@ Wisp is opinionated: the dock and the launcher are one window, the keyboard come
 
 ## Install
 
-1. Download `wisp-vX.Y.Z-x86_64.exe` from the [latest release](https://github.com/SumirSeth/wisp/releases/latest).
+1. Download Wisp from the [website](https://sumirseth.github.io/wisp/), or download `wisp-vX.Y.Z-x86_64.exe` from the [latest release](https://github.com/SumirSeth/wisp/releases/latest).
 2. Open the download and select **Install**. Wisp installs for your account and opens setup. To keep Wisp where it is, select **Use without installing**.
 
 To update, open Wisp Settings, select **Check for updates** under **General**, then **Install and restart**. To uninstall, open **Settings → Apps** in Windows.
@@ -82,7 +84,7 @@ Apps you opened recently rank higher. With the box empty, the launcher shows the
 | `code` | Find apps, then files. `vsc` finds Visual Studio Code. |
 | `cmd` · `taskmgr` · `regedit` | Find Windows tools by program name, in any Windows language |
 | `?invoice` | Find files only |
-| `^vis` · `term$` · `'note` · `!edge` | Match the start · the end · exactly · exclude |
+| `^vis` · `pad$` · `'note` · `!edge` | Match the start · the end · exactly · exclude |
 | `!yt cats` · `cats !w` | Search a site with a bang, anywhere in the query. `!yt` alone opens the site. |
 | `w code` | Switch to an open window |
 | `sqrt(2) * 10` | Calculate. <kbd>Enter</kbd> copies the result. |
